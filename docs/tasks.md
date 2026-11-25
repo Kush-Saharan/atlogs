@@ -24,7 +24,7 @@ a row moves to ✅ only when its test or demo evidence is linked here.
 | Shared 35-rpm rate limiter | `services/rate_limit.py` | — | existing — not yet verified |
 | SSE streaming | `workflows/base.py`, `frontend/src/lib/api.ts` | — | existing — not yet verified |
 | Frontend pages: Home, Graph, Workflows, Connectors, Assets, Review queue, Documents | `frontend/src/pages/` | build + lint only | existing — not yet verified |
-| Hidden (M-D1): Ask Copilot, RCA, Compliance | `workflows/chat.py`, `rca.py`, `compliance.py` | `test_chat_guard.py`, `test_chat_router.py`, `test_rca_calibration.py`, `test_workflows_rca_compliance.py` | hidden from nav and Workflows hub (M.0); routes unchanged |
+| Hidden (M-D1): Ask Copilot, RCA, Compliance | `workflows/chat.py`, `rca.py`, `compliance.py` | `test_chat_guard.py`, `test_chat_router.py`, `test_chat_answers.py`, `test_rca_calibration.py`, `test_workflows_rca_compliance.py` | hidden from nav and Workflows hub (M.0); routes unchanged. Chat answers fixed: grounded answers use `get_chat_model()` (the fast model returns 410 Gone) and fall back to a cited list of the matching records with an `error` step when the model writes nothing; ask/lookup also search `maintenance_logs` of any status (`search_logs`, OR of word stems, citations `log:<id>` linking to `/logs/<id>`); `hybrid_search` full-text is OR instead of AND; overview reports log counts by status, pending recommendations by priority and unschedulable count (no LLM). Evidence: pytest 204 passed on `atlogs_test`; graph run against the demo DB with the real model answered "What happened to pump P-104?" (logs 745–748, 754 cited), "Which logs mention excessive vibration?" (754, 746 + 3 related) and "How many maintenance logs are pending review?" (5 extracted, 6 reviewed). Not verified: HTTP `/api/chat` through a running server and the browser |
 | Docker images + deploy configs | `Dockerfile`, `Dockerfile.slim`, `render.yaml`, `railway.toml`, `deploy/`, `frontend/vercel.json` | — | config exists — no deployment verified |
 
 Backend paths are under `backend/app/`, tests under `backend/tests/`.
@@ -90,7 +90,7 @@ Status words follow AGENTS.md §8: ✅ only with test or demo evidence linked.
 
 | ID | Question | Owner | Recommendation |
 |----|----------|-------|----------------|
-| — | None open | — | — |
+| M-Q5 | `CHAT_FAST_MODEL` (`nvidia/nvidia-nemotron-nano-9b-v2`) returns 410 Gone (end of life); `nemotron-3-nano-30b-a3b` too. Chat triage falls back to "ask" (off-topic questions are no longer caught by the gatekeeper), RCA/compliance narratives and the optional LLM fill of log/document extraction fail. Which model replaces it? | Owner of `.env` / config | Pick a live NIM model from `ChatNVIDIA.get_available_models()` and set `CHAT_FAST_MODEL` in `backend/.env` and the default in `config.py` |
 
 ### Data model (additive, in `backend/app/db/schema.sql`)
 

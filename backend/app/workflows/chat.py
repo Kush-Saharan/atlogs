@@ -34,6 +34,7 @@ from pydantic import BaseModel
 from app.db import get_pool
 from app.engine.graph.model import asset_node
 from app.services.llm import get_chat_model, get_fast_chat_model, resilient
+from app.services.notifications import _LATEST_PENDING, log_status_counts, unschedulable
 
 from .base import emit, sse
 from .compliance import get_compliance_graph
@@ -47,6 +48,7 @@ from .retrieval import (
     hybrid_search,
     most_referenced_asset,
     save_workflow_run,
+    search_logs,
 )
 
 # A request for the "most X" asset (referenced/linked/connected...) — resolved
@@ -70,9 +72,11 @@ _LOOKUP_PAT = re.compile(
 _OVERVIEW_PAT = re.compile(
     r"\b(how many|how much|number of|inventory|list (all|the|every)|"
     r"all (the )?assets|what assets do (i|we)|assets do (i|we) have|"
-    r"overview of the|in review|needs? review)\b",
+    r"overview of the|in review|needs? review|pending|backlog|unschedul\w*)\b",
     re.I,
 )
+# Overview questions about the maintenance-log workflow: answer with log facts first.
+_LOG_TOPIC_PAT = re.compile(r"\b(logs?|review\w*|recommendation\w*|priorit\w*|pending|schedul\w*|unschedul\w*|backlog)\b", re.I)
 # An identifier-ish token: a run of alphanumerics/hyphens/dots that contains a
 # digit (serial, tag, uuid, "P-101", "SN-INGEST-001"). Kept whole across hyphens.
 _ID_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*\d[A-Za-z0-9._:-]*")
@@ -261,8 +265,9 @@ _ASSET_SYSTEM = (
 
 async def _stream_grounded_answer(system: str, human: str) -> str:
     """Stream a reasoning model's answer, emitting its reasoning as 'thinking'
-    events and the final answer as 'token' events (Claude/ChatGPT-style)."""
-    model = resilient(get_fast_chat_model())
+    events and the final answer as 'token' events (Claude/ChatGPT-style).
+    Returns "" (after an 'error' step) if the model failed or wrote nothing."""
+    model = resilient(get_chat_model())
     parts: list[str] = []
     try:
         async for chunk in model.astream(
@@ -276,9 +281,41 @@ async def _stream_grounded_answer(system: str, human: str) -> str:
             if piece:
                 parts.append(piece)
                 emit("token", "", text=piece)
-    except Exception:
-        return ""
-    return "".join(parts).strip()
+    except Exception as exc:  # noqa: BLE001 - the caller answers from the records instead
+        emit("error", f"The answer model failed ({type(exc).__name__}); "
+             "showing the matching records instead")
+        return "".join(parts).strip()
+    answer = "".join(parts).strip()
+    if not answer:
+        emit("error", "The answer model returned no text; showing the matching records instead")
+    return answer
+
+
+def _fallback_answer(records: list[RetrievedRecord], facts: dict[str, Any] | None) -> str:
+    """Deterministic answer from the retrieved evidence, streamed when the model wrote nothing."""
+    lines = ["I couldn't write a summary just now, so here are the records that match "
+             "your question:"]
+    if facts:
+        lines.append(f"- [asset:{facts['unified_id']}] {facts.get('asset_name') or ''}".rstrip())
+    lines += [f"- [{r.citation}] {' '.join(r.text.split())[:300]}" for r in records]
+    text = "\n".join(lines)
+    emit("token", "", text=text)
+    return text
+
+
+def _citation(r: RetrievedRecord) -> dict[str, Any]:
+    c = {"id": r.citation, "unified_id": r.unified_id, "system": r.system,
+         "similarity": r.similarity}
+    if r.raw.get("link"):
+        c["link"] = r.raw["link"]
+    return c
+
+
+async def _evidence(conn: Any, message: str) -> list[RetrievedRecord]:
+    """Index records (hybrid search) plus maintenance logs of any status, without duplicates."""
+    logs = await search_logs(conn, message, k=6)
+    seen = {f"maintenance_logs:{r.raw['log_id']}" for r in logs}
+    return logs + [r for r in await hybrid_search(conn, message, k=6) if r.citation not in seen]
 
 
 async def _answer_from_bundle(
@@ -292,6 +329,8 @@ async def _answer_from_bundle(
     contradictions = await _contradictions(
         conn, facts.source_records if facts else []
     )
+    # Unreviewed maintenance logs are not in the bundle yet (they enter source_records on review).
+    logs = await search_logs(conn, message, k=6)
     emit("answer", "Answering from the asset's knowledge bundle")
     bundle_body = bundle["body"] if bundle else ""
     contra_note = (
@@ -299,19 +338,22 @@ async def _answer_from_bundle(
         + "\n".join(f"- {c}" for c in contradictions)
         if contradictions else ""
     )
-    human = (
-        f"Asset knowledge bundle (Open Knowledge Format):\n{bundle_body}{contra_note}\n\n"
-        f"Question: {message}"
+    log_note = (
+        "\n\nMaintenance logs:\n" + _sources_block(logs, None) if logs else ""
     )
-    answer = await _stream_grounded_answer(_ASSET_SYSTEM, human) or (
-        f"{bundle['title'] if bundle else uid}. See the linked sources for detail."
+    human = (
+        f"Asset knowledge bundle (Open Knowledge Format):\n{bundle_body}{contra_note}"
+        f"{log_note}\n\nQuestion: {message}"
+    )
+    answer = await _stream_grounded_answer(_ASSET_SYSTEM, human) or _fallback_answer(
+        logs, {"unified_id": uid, "asset_name": bundle["title"] if bundle else None}
     )
     result = {
         "intent": "asset_lookup",
         "answer": answer,
         "facts": facts.model_dump() if facts else None,
         "neighborhood": neighborhood,
-        "citations": (facts.source_records if facts else []),
+        "citations": (facts.source_records if facts else []) + [_citation(r) for r in logs],
         "confidence": 1.0 if resolved else 0.6,
         "contradictions": contradictions,
         "evidence_from": "index",
@@ -352,6 +394,29 @@ async def _contradictions(conn: Any, record_ids: list[str]) -> list[str]:
         if ids.intersection(payload.get("records", [])):
             out.append(r["reason"])
     return out
+
+
+def _log_overview(logs: dict[str, int], pending: dict[str, int], blocked: int) -> str:
+    """Deterministic maintenance-log facts: log counts by status, pending recommendations
+    by priority, and how many pending recommendations the latest schedule could not place."""
+    total = sum(logs.values())
+    if total == 0:
+        return "No maintenance logs have been submitted yet."
+    parts = [
+        f"There {'is' if total == 1 else 'are'} {total} maintenance log{'s' if total != 1 else ''}: "
+        f"{logs.get('extracted', 0)} extracted and waiting for review, "
+        f"{logs.get('reviewed', 0)} reviewed, {logs.get('received', 0)} received but not yet "
+        f"extracted, and {logs.get('error', 0)} with an extraction error."
+    ]
+    if pending:
+        by_p = ", ".join(f"{pending[p]} {p}" for p in sorted(pending))
+        parts.append(f"Pending recommendations awaiting a manager decision: {by_p}.")
+    else:
+        parts.append("No recommendations are pending a manager decision.")
+    if blocked:
+        parts.append(f"{blocked} pending recommendation{'s' if blocked != 1 else ''} "
+                     "could not be scheduled in the latest proposal.")
+    return " ".join(parts)
 
 
 # --- state -----------------------------------------------------------------
@@ -435,22 +500,18 @@ def build_chat_graph() -> Any:
         if not res.asset:
             # No single asset resolved (analytical / cross-asset / misrouted
             # question). Don't dead-end — answer via grounded hybrid retrieval.
-            records = await hybrid_search(conn, state.get("message", ""), k=6)
+            records = await _evidence(conn, message)
             if records:
                 emit("answer", "Answering from grounded sources (hybrid search)")
                 sources = _sources_block(records, None)
-                human = f"Sources:\n{sources}\n\nQuestion: {state.get('message', '')}"
+                human = f"Sources:\n{sources}\n\nQuestion: {message}"
                 answer = await _stream_grounded_answer(_ASK_SYSTEM, human)
                 cited = [r.citation for r in records]
                 top_sim = max((r.similarity for r in records), default=0.0)
                 result = {
                     "intent": "ask",
-                    "answer": answer or "See the linked sources.",
-                    "citations": [
-                        {"id": r.citation, "unified_id": r.unified_id,
-                         "system": r.system, "similarity": r.similarity}
-                        for r in records
-                    ],
+                    "answer": answer or _fallback_answer(records, None),
+                    "citations": [_citation(r) for r in records],
                     "confidence": round(min(1.0, top_sim if top_sim else 0.5), 2),
                     "contradictions": await _contradictions(conn, cited),
                     "evidence_from": "index",
@@ -472,8 +533,8 @@ def build_chat_graph() -> Any:
     async def ask(state: ChatState) -> dict[str, Any]:
         conn = state["conn"]
         message = state.get("message", "")
-        emit("retrieve", "Hybrid search (vector + keyword + OKF bundles) with reranking")
-        records = await hybrid_search(conn, message, k=6)
+        emit("retrieve", "Searching maintenance logs and the index (vector + keyword + OKF bundles)")
+        records = await _evidence(conn, message)
         facts = None
         if state.get("asset_hint"):
             res = await resolve_mention(conn, state["asset_hint"])
@@ -501,17 +562,15 @@ def build_chat_graph() -> Any:
         emit("answer", "Answering from grounded sources")
         sources = _sources_block(records, facts_d)
         human = f"Sources:\n{sources}\n\nQuestion: {message}"
-        answer = await _stream_grounded_answer(_ASK_SYSTEM, human)
+        answer = await _stream_grounded_answer(_ASK_SYSTEM, human) or _fallback_answer(
+            records, facts_d
+        )
         top_sim = max((r.similarity for r in records), default=0.0)
         confidence = round(min(1.0, top_sim if records else 0.5), 2)
         result = {
             "intent": "ask",
             "answer": answer,
-            "citations": [
-                {"id": r.citation, "unified_id": r.unified_id,
-                 "system": r.system, "similarity": r.similarity}
-                for r in records
-            ],
+            "citations": [_citation(r) for r in records],
             "confidence": confidence,
             "contradictions": await _contradictions(conn, cited_records),
             "evidence_from": "index",
@@ -604,6 +663,15 @@ def build_chat_graph() -> Any:
                 parts.append(f"{needing} asset(s) are flagged for review.")
             answer = " ".join(parts)
 
+        logs = await log_status_counts(conn)
+        pending = {r["priority"]: r["n"] for r in await conn.fetch(
+            f"select r.priority, count(*) n from recommendations r where {_LATEST_PENDING}"
+            " group by r.priority")}
+        blocked = len(await unschedulable(conn))
+        log_text = _log_overview(logs, pending, blocked)
+        answer = (f"{log_text} {answer}" if _LOG_TOPIC_PAT.search(state.get("message", ""))
+                  else f"{answer} {log_text}")
+
         result = {
             "intent": "overview",
             "answer": answer,
@@ -618,6 +686,7 @@ def build_chat_graph() -> Any:
             "counts": {
                 "assets": n, "records": records,
                 "review_open": review_open, "sources": systems,
+                "logs": logs, "pending_recommendations": pending, "unschedulable": blocked,
             },
             "citations": [],
             "confidence": 1.0,

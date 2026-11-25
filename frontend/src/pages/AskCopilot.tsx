@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { ArrowRight, ChevronDown, History, Loader2, Maximize2, Square } from 'lucide-react'
 
 import {
@@ -510,14 +511,23 @@ function AssessmentDetails({ result }: { result: ChatResult }) {
                   ` · ${contradictions.length} contradiction${contradictions.length === 1 ? '' : 's'}`}
               </p>
               <div className="flex flex-wrap gap-2">
-                {citations.map((c) => (
-                  <Badge key={c.id} variant="linked" className="font-mono">
-                    {c.id}
-                    {c.similarity > 0 && (
-                      <span className="opacity-60">{Math.round(c.similarity * 100)}%</span>
-                    )}
-                  </Badge>
-                ))}
+                {citations.map((c) => {
+                  const badge = (
+                    <Badge key={c.id} variant="linked" className="font-mono">
+                      {c.id}
+                      {c.similarity > 0 && (
+                        <span className="opacity-60">{Math.round(c.similarity * 100)}%</span>
+                      )}
+                    </Badge>
+                  )
+                  return c.link ? (
+                    <Link key={c.id} to={c.link} className="hover:underline">
+                      {badge}
+                    </Link>
+                  ) : (
+                    badge
+                  )
+                })}
               </div>
             </div>
           )}

@@ -643,15 +643,16 @@ async def hybrid_search(
             literal,
         )
     # Retriever 2 — full-text over source records (keyword / exact-code recall).
+    # OR of the query's words: plainto_tsquery ANDs them, so "which logs mention X" missed.
     ft_rows = await conn.fetch(
         """
         select sr.record_id, sr.system, sr.semantic_text, sr.raw_json,
                asr.unified_id,
-               ts_rank(to_tsvector('english', coalesce(sr.semantic_text,'')),
-                       plainto_tsquery('english', $1)) as rank
+               ts_rank(to_tsvector('english', coalesce(sr.semantic_text,'')), t.q) as rank
         from source_records sr
         left join asset_source_records asr on asr.source_record_id = sr.id
-        where to_tsvector('english', coalesce(sr.semantic_text,'')) @@ plainto_tsquery('english', $1)
+        cross join (select replace(plainto_tsquery('english', $1)::text, ' & ', ' | ')::tsquery as q) t
+        where to_tsvector('english', coalesce(sr.semantic_text,'')) @@ t.q
         order by rank desc limit 12
         """,
         query,
@@ -835,6 +836,56 @@ async def similar_cases(
             **{f: r[f] for f in ("equipment", "component", "symptom", "action", "outcome", "date")},
         })
     return {"matches": matches}
+
+
+# shortcut: uncalibrated cut-off (no labelled questions yet), tune once chat questions are logged.
+LOG_MIN_COVERAGE = 0.4  # weighted share of the question's (matchable) word stems a log must contain
+_LOG_FIELDS = ("equipment", "component", "symptom", "action", "outcome", "date")
+_LOGS_SQL = (
+    "select ml.id as log_id, ml.status, ml.original_text, "
+    + ", ".join(_cur(f) for f in _LOG_FIELDS)
+    + " from maintenance_logs ml left join maintenance_records mr on mr.log_id = ml.id"
+)
+
+
+def _stem_weight(lexeme: str) -> int:
+    """Stems with a digit ("-104" from "P-104", dates) name a specific thing: count double."""
+    return 2 if any(c.isdigit() for c in lexeme) else 1
+
+
+async def search_logs(conn: asyncpg.Connection, query: str, k: int = 6) -> list[RetrievedRecord]:
+    """Maintenance logs of ANY status (unreviewed logs are not in source_records yet)
+    sharing word stems with `query` (OR, not AND), ranked by the weighted share of the
+    query's stems they contain. That share is the record's `similarity`; citations
+    are `log:<id>`."""
+    lexemes = [w for w in await conn.fetchval(
+        "select tsvector_to_array(to_tsvector('english', $1))", (query or "").strip())
+        if len(w) > 1]  # single letters ("p" from "P-104") match every tag
+    if not lexemes:
+        return []
+    # shortcut: scores the 200 logs sharing the most stems, add a tsv index if logs grow past ~100k.
+    rows = await conn.fetch(
+        f"select logs.*, ov from ({_LOGS_SQL}) logs, lateral (select array("
+        f"select unnest(tsvector_to_array(to_tsvector('english', concat_ws(' ', logs.original_text, "
+        f"{', '.join('logs.' + f for f in _LOG_FIELDS)})))) intersect select unnest($1::text[])) as ov) b "
+        f"where cardinality(ov) > 0 order by cardinality(ov) desc, logs.log_id desc limit 200",
+        lexemes,
+    )
+    # Stems no log contains ("log", "mention", "happen") cannot tell logs apart: leave them out.
+    total = sum(_stem_weight(w) for w in {w for r in rows for w in r["ov"]})
+    scored = [(sum(_stem_weight(w) for w in r["ov"]) / total, r) for r in rows]
+    scored = sorted((s for s in scored if s[0] >= LOG_MIN_COVERAGE), key=lambda s: -s[0])[:k]
+    out = []
+    for coverage, r in scored:
+        fields = {f: r[f] for f in _LOG_FIELDS if r[f]}
+        detail = "; ".join(f"{f}={v}" for f, v in fields.items())
+        out.append(RetrievedRecord(
+            citation=f"log:{r['log_id']}", system="Maintenance log",
+            text=f"{r['original_text'][:400]} (status={r['status']}{'; ' + detail if detail else ''})",
+            similarity=round(coverage, 4),
+            raw={"log_id": r["log_id"], "status": r["status"], "link": f"/logs/{r['log_id']}", **fields},
+        ))
+    return out
 
 
 async def most_referenced_asset(conn: asyncpg.Connection) -> str | None:

@@ -191,6 +191,7 @@ export interface Citation {
   unified_id: string | null
   system: string
   similarity: number
+  link?: string
 }
 
 export interface OverviewAsset {
