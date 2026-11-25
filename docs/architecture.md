@@ -173,8 +173,7 @@ OKF bundle. Query text only; no filters.
 |------|-------|-----------|
 | Embed | `nemotron-3-embed-1b` (2048-d) | Record and OKF vectors (existing) |
 | Rerank | `llama-nemotron-rerank-1b-v2` | Optional rerank in retrieval (existing) |
-| Extract / Fast | `nvidia-nemotron-nano-9b-v2` | Anomaly tie-break (existing); fill empty extraction fields (only with a key; value must appear verbatim in the log) |
-| Reasoning | `nemotron-3-ultra-550b-a55b` | Hidden chat only |
+| Reasoning | `nemotron-3-ultra-550b-a55b` | Hidden chat answers, RCA and compliance narratives, PDF extraction (thinking off for PDF and compliance). No fast tier: the old nano model is end of life (M-D11); routing, log and operational extraction call no model |
 
 All calls go through one 35-rpm token bucket with bounded retry. No model
 computes risk, priority, schedule or decisions.
@@ -194,7 +193,7 @@ flowchart LR
 - **Auth (M-D2):** `users` table, `hashlib.scrypt` password hashes, HMAC-signed bearer token (8 h expiry, `AUTH_SECRET`; the API refuses to start without it), router-level `require_role()` on every route except `GET /api/health` and login. Roles: `engineer` (logs, review, search, risk/priority runs), `manager` (decisions, schedule, resources, criticality, audit), `admin` (everything, plus users, terminology, connector delete, `documents/ingest-path`). Managers cannot edit review fields. The server enforces roles; hiding buttons in the UI is cosmetic.
 - **Open gaps:** no rate limit on login, no token revocation, no password reset. Do not expose a deployment with real data before these are reviewed.
 - CORS: `FRONTEND_ORIGIN` + localhost regex (existing).
-- Prompt-injection guard: regex + gatekeeper LLM on hidden chat (existing).
+- Prompt-injection guard: regex on hidden chat (the gatekeeper LLM was removed, M-D11).
 - Secrets in `backend/.env` only, git-ignored.
 
 ---

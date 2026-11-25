@@ -74,7 +74,7 @@ Grouped by spec module. FR numbers map to spec §10 items in brackets.
 | FR-21 | Negation-aware: "the bearing was not replaced", "no leak found" are not read as a replacement or a leak | Must |
 | FR-22 | Each field carries its source span, a confidence value and a `needs_review` flag | Must |
 | FR-23 | Normalise terms through a terminology table (abbreviations, synonyms) | Must |
-| FR-24 | Optional LLM fill for fields rules left empty, only when an NVIDIA key is set | Should |
+| FR-24 | ~~Optional LLM fill for fields rules left empty, only when an NVIDIA key is set~~ Dropped with the end-of-life fast model (M-D11) | Should |
 | FR-25 | Review screen shows fields beside highlighted source text; user corrects or confirms | Must |
 | FR-26 | Reviewed values are stored beside extracted values, never over them | Must |
 

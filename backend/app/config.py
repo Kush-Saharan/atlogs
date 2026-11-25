@@ -65,11 +65,6 @@ class Settings(BaseSettings):
     chat_model: str = Field(
         default="nvidia/nemotron-3-ultra-550b-a55b", alias="CHAT_MODEL"
     )
-    # Optional lightweight model for high-frequency, low-stakes tasks (query
-    # routing, quick classification) to conserve the shared rate budget.
-    chat_fast_model: str = Field(
-        default="nvidia/nvidia-nemotron-nano-9b-v2", alias="CHAT_FAST_MODEL"
-    )
     chat_temperature: float = Field(default=0.2, alias="CHAT_TEMPERATURE")
 
     # Cross-encoder reranker (NVIDIA NIM) for the final precision pass in hybrid

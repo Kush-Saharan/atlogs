@@ -14,11 +14,11 @@ linked to the record's resolved canonical asset:
 Grounding rules (non-negotiable):
   * The extractor records only what the source OBSERVES — never a diagnosed root
     cause. Root-cause inference is the RCA reasoner's job; handing it the answer
-    would defeat the point. The prompt forbids diagnosing.
+    would defeat the point.
   * Every edge carries the source record id as its citation.
-  * Deterministic facts (dates, statuses) are pulled from fields with no LLM;
-    only free-text understanding uses ONE structured LLM call per record, cached
-    in `operational_extractions` so re-resolution never re-calls the model.
+  * No model call (M-D11): facts come from the record's fields and the rule-based
+    anomaly gate (documents arrive with `_ext` from doc_extract), cached in
+    `operational_extractions`.
 """
 
 from __future__ import annotations
@@ -27,8 +27,6 @@ import json
 import re
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.engine.graph.model import (
@@ -43,13 +41,12 @@ from app.engine.graph.model import (
     symptom_node,
     work_order_node,
 )
-from app.services.llm import get_extract_model, resilient
 
 from .resolve_mention import resolve_mention
 
 # The connector's purpose (its description -> relation label) deterministically
 # fixes what KIND of operational event its records are — far more reliable than
-# asking the LLM to classify. The LLM only extracts the observed details.
+# asking a model to classify.
 RELATION_TO_KIND: dict[str, str] = {
     "Incident report": "failure",
     "Work order": "work_order",
@@ -72,50 +69,6 @@ def _norm_event_kind(value: Any) -> str | None:
     return v if v in _ALLOWED_EVENT_KINDS else None
 
 
-class OpsExtraction(BaseModel):
-    """What a single operational record OBSERVES. Never a diagnosis."""
-
-    is_anomaly: bool = Field(
-        default=True,
-        description=(
-            "true if the record describes an actual problem, anomaly, degradation, "
-            "alarm, or failure; false if it is routine, expected, successful, "
-            "planned, or within tolerance (e.g. a completed backup, a normal "
-            "reading, scheduled maintenance, an all-clear)"
-        ),
-    )
-    component: str = Field(default="", description="sub-component/system affected, if named")
-    observation: str = Field(
-        default="", description="short summary of the OBSERVED problem or activity, 3-8 words"
-    )
-    symptoms: list[str] = Field(
-        default_factory=list,
-        description="observed anomalies/measurements only — NEVER a diagnosed cause",
-    )
-    sensors: list[str] = Field(
-        default_factory=list, description="sensor/signal names explicitly mentioned"
-    )
-    status: str = Field(default="", description="work-order status if present, e.g. completed/open")
-    rule_id: str = Field(default="", description="rule/obligation id if this is a compliance record")
-    confidence: float = Field(default=0.7, description="0..1 confidence in this extraction")
-
-
-_SYSTEM = (
-    "You extract structured facts from ONE maintenance/operations record. Report "
-    "ONLY what the record explicitly states or observes: the component involved, a "
-    "short observation summary, observed symptoms/measurements, any sensor names, a "
-    "work-order status, and a rule id if present. "
-    "Also judge `is_anomaly`: set it false when the record is routine, expected, "
-    "successful, planned, or within tolerance (a completed backup, a normal "
-    "reading, scheduled maintenance), and true when it reports a problem, "
-    "degradation, alarm, or failure. "
-    "CRITICAL: never infer, guess, or state a ROOT CAUSE or diagnosis, even if it "
-    "seems obvious — that is done downstream. Symptoms are observations of what was "
-    "measured or seen (e.g. a reading rose or fell, an alarm triggered), never a "
-    "diagnosis of why (do NOT name a failed part or the reason for the event)."
-)
-
-
 def _slug(text: str, maxlen: int = 48) -> str:
     s = re.sub(r"[^a-z0-9]+", "_", (text or "").strip().lower()).strip("_")
     return (s[:maxlen] or "event")
@@ -131,8 +84,8 @@ def _dates_from(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-# Lightweight, industry-agnostic anomaly signal (rule-based first, per the
-# "rules + LLM judge" pattern). Returns True/False, or None when unclear (→ LLM).
+# Lightweight, industry-agnostic anomaly signal. Returns True/False, or None when
+# unclear (treated as an anomaly, so a real failure is never silently dropped).
 _ANOMALY_RE = re.compile(
     r"\b(fail|failure|fault|faulty|leak|rupture|burst|crack|breach|alarm|error|"
     r"outage|down(time)?|breakdown|anomal|abnormal|spike|surge|timeout|overheat|"
@@ -155,37 +108,6 @@ def _anomaly_signal(text: str) -> bool | None:
     return None
 
 
-_JSON_SHAPE = (
-    '\n\nReturn ONLY a JSON object (no prose, no markdown fences): '
-    '{"is_anomaly": true|false, "component": "sub-component if named", '
-    '"observation": "3-8 word summary of what was observed", '
-    '"symptoms": ["observed anomalies only"], "sensors": ["signal names"], '
-    '"status": "work-order status if any", "rule_id": "rule id if any"}'
-)
-
-
-def _text_of(raw: Any) -> str:
-    c = getattr(raw, "content", raw)
-    return c if isinstance(c, str) else str(c)
-
-
-def _reasoning_of(raw: Any) -> str:
-    ak = getattr(raw, "additional_kwargs", {}) or {}
-    return str(ak.get("reasoning_content") or ak.get("reasoning") or "")
-
-
-def _extract_json(text: str) -> dict[str, Any] | None:
-    text = (text or "").strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        return None
-    try:
-        obj = json.loads(text[start : end + 1])
-        return obj if isinstance(obj, dict) else None
-    except json.JSONDecodeError:
-        return None
-
-
 def _sensors_from_raw(raw: dict[str, Any]) -> list[str]:
     v = raw.get("sensors")
     if isinstance(v, str):
@@ -195,29 +117,13 @@ def _sensors_from_raw(raw: dict[str, Any]) -> list[str]:
     return []
 
 
-async def _extract_one(text: str, raw: dict[str, Any]) -> dict[str, Any]:
-    # Non-reasoning fast path (≈8x faster than nano's reasoning mode) + manual
-    # JSON parse (ChatNVIDIA structured-output returns None too often here).
-    model = resilient(get_extract_model())
-    human = (
-        f"Record fields:\n{json.dumps(raw, indent=2, default=str)}\n\n"
-        f"Record text:\n{text}{_JSON_SHAPE}"
-    )
-    out = await model.ainvoke(
-        [SystemMessage(content="detailed thinking off\n" + _SYSTEM),
-         HumanMessage(content=human)]
-    )
-    return _extract_json(_text_of(out)) or _extract_json(_reasoning_of(out)) or {}
-
-
 async def _load_or_extract(
     conn: Any, record_id: str, text: str, raw: dict[str, Any]
 ) -> dict[str, Any]:
-    """Cached extraction for a record; robust deterministic fallbacks so a flaky
-    LLM response never blocks ingest. The anomaly signal is rule-first (see
-    ``_anomaly_signal``) with the LLM's judgment only as a tie-breaker."""
+    """Cached, rule-based extraction for a record (no model call, M-D11). The
+    anomaly signal comes from ``_anomaly_signal``."""
     # A pre-filled `_ext` is authoritative and may change (reviewed log corrections),
-    # so it bypasses the cache; only the LLM path below is cached.
+    # so it bypasses the cache; only the rule-based path below is cached.
     cached = None
     if not isinstance(raw.get("_ext"), dict):
         cached = await conn.fetchval(
@@ -226,8 +132,8 @@ async def _load_or_extract(
     if cached is not None:
         return json.loads(cached) if isinstance(cached, str) else cached
 
-    # Document IE pre-supplies the extraction (`_ext`) so we don't spend a second
-    # LLM call re-extracting what doc_extract already parsed from the passage.
+    # Document IE pre-supplies the extraction (`_ext`) from what doc_extract
+    # already parsed from the passage.
     pre = raw.get("_ext")
     if isinstance(pre, dict):
         payload = {
@@ -247,21 +153,17 @@ async def _load_or_extract(
         )
         return payload
 
-    try:
-        data = await _extract_one(text, raw)
-    except Exception:
-        data = {}
-    sig = _anomaly_signal(f"{data.get('observation', '')} {text}")
+    # No model call (M-D11): the rule-based anomaly gate and the raw fields decide.
+    sig = _anomaly_signal(text)
     payload = {
-        "is_anomaly": sig if sig is not None else bool(data.get("is_anomaly", True)),
-        "component": str(data.get("component") or raw.get("component") or "").strip(),
-        "observation": str(data.get("observation") or text[:60]).strip(),
-        "symptoms": data.get("symptoms") if isinstance(data.get("symptoms"), list) else [],
-        "sensors": data.get("sensors") if isinstance(data.get("sensors"), list) and data.get("sensors")
-        else _sensors_from_raw(raw),
-        "status": str(data.get("status") or raw.get("status") or ""),
-        "rule_id": str(data.get("rule_id") or raw.get("rule_id") or ""),
-        "confidence": data.get("confidence", 0.7),
+        "is_anomaly": sig if sig is not None else True,
+        "component": str(raw.get("component") or "").strip(),
+        "observation": text[:60].strip(),
+        "symptoms": [],
+        "sensors": _sensors_from_raw(raw),
+        "status": str(raw.get("status") or ""),
+        "rule_id": str(raw.get("rule_id") or ""),
+        "confidence": 0.7,
     }
     await conn.execute(
         "insert into operational_extractions (record_id, payload) values ($1, $2::jsonb) "
@@ -280,7 +182,7 @@ async def rebuild_operational_edges(
 ) -> dict[str, Any]:
     """Delete + rebuild the operational-layer edges from cached/extracted events.
 
-    Only records from operational-type connectors are considered. LLM extraction
+    Only records from operational-type connectors are considered. Extraction
     runs once per record (cached); edges are re-linked to the CURRENT asset id on
     every call so cluster renumbering never leaves dangling edges.
     """
@@ -291,8 +193,8 @@ async def rebuild_operational_edges(
     # Rebuild is authoritative for the operational layer.
     await conn.execute("delete from edges where layer = 'operational'")
 
-    # No NVIDIA access (offline/test): only the LLM path is skipped. Records with a
-    # pre-filled `_ext` (documents, reviewed logs) still produce edges below.
+    # No NVIDIA access (offline/test): records without a pre-filled `_ext` are
+    # skipped, as before M-D11. Documents and reviewed logs still produce edges below.
     offline = not settings.embeddings_enabled
 
     seen: set[tuple[str, str, str]] = set()
@@ -346,7 +248,7 @@ async def rebuild_operational_edges(
             # / within-tolerance (a completed backup, a normal reading) is NOT a
             # failure. Filtering noise before diagnosis keeps RCA grounded and
             # avoids false-positive failures — the key cross-industry robustness win.
-            # is_anomaly already combines the deterministic signal + LLM tie-break.
+            # is_anomaly comes from the deterministic signal (or doc_extract's `_ext`).
             if not ext.get("is_anomaly", True):
                 counts["benign"] += 1
             else:

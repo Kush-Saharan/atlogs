@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 from app.db import get_pool
 from app.engine.graph.model import RelationType, asset_node
 from app.engine.graph.store import GraphStore
-from app.services.llm import get_fast_chat_model, resilient
+from app.services.llm import get_chat_model, resilient
 
 from .base import emit, sse
 from .resolve_mention import resolve_mention
@@ -314,23 +314,21 @@ def _coerce_report(data: dict[str, Any]) -> dict[str, Any]:
 
 async def _default_reason(question: str, evidence: dict[str, Any]) -> dict[str, Any]:
     # ChatNVIDIA's structured-output path is unreliable for nested schemas (often
-    # returns None), so we prompt for plain JSON and parse it tolerantly. The fast
-    # model runs at temperature 0 → cleaner, better-grounded JSON than the MoE
-    # model, which tended to fabricate ungrounded RCA narratives here.
-    model = resilient(get_fast_chat_model())
+    # returns None), so we prompt for plain JSON and parse it tolerantly — from the
+    # answer, or from the reasoning trace when the reasoning model put it there.
+    model = resilient(get_chat_model())
     # An empty question is NOT an assertion that the asset failed; it simply asks
     # to diagnose whatever failures are linked (this node only runs when failure
     # evidence exists — otherwise RCA says so and skips the LLM).
     q = question.strip() or "Infer the most likely root cause of each observed failure."
     human = f"{_format_evidence(evidence)}\n\nTask: {q}{_JSON_SHAPE}"
-    data: dict[str, Any] | None = None
-    for _ in range(2):
+    try:
         raw = await model.ainvoke(
             [SystemMessage(content=_SYSTEM), HumanMessage(content=human)]
         )
         data = _extract_json(_text_of(raw)) or _extract_json(_reasoning_of(raw))
-        if data:
-            break
+    except Exception:  # noqa: BLE001 - a model failure falls back to the listed failures
+        data = None
     if not data:
         failures = evidence.get("observed_failures") or []
         return {

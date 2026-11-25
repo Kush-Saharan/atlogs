@@ -1,9 +1,7 @@
 """Rule-based log extractor (M.4). Pure, no DB, no network."""
-import asyncio
 import pytest
 from app.engine.log_extract import extract
 from app.knowledge.terminology import key
-from app.services import logs
 
 TERMS = {key(k): v for k, v in {"brg": "bearing", "vib": "vibration", "mtr": "motor",
                                 "repl": "replace", "pmp": "pump", "temp": "overheating"}.items()}
@@ -66,12 +64,3 @@ def test_abbreviations_normalised():
 def test_bare_test_needs_review():
     r = extract("Pump P-1 was tested.", TERMS)["fields"]["outcome"]
     assert r["needs_review"] and r["confidence"] == 0.55
-
-
-def test_llm_skipped_without_key(monkeypatch):
-    def boom():
-        raise AssertionError("LLM must not be built without a key")
-    monkeypatch.setattr("app.services.llm.get_extract_model", boom)
-    res = extract("Routine walk-round done", TERMS)
-    out = asyncio.run(logs.fill_with_llm("Routine walk-round done", res, ""))
-    assert all(v is None for v in out["fields"].values())

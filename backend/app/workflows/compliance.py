@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 from app.db import get_pool
 from app.engine.graph.model import RelationType, asset_node, rule_node
 from app.engine.graph.store import GraphStore
-from app.services.llm import get_fast_chat_model, resilient
+from app.services.llm import get_chat_model, resilient
 
 from .base import emit, sse
 from .resolve_mention import resolve_mention
@@ -96,7 +96,8 @@ def _extract_json(text: str) -> dict[str, Any] | None:
 async def _default_reason(question: str, evidence: dict[str, Any]) -> dict[str, Any]:
     # Manual JSON (ChatNVIDIA structured output is unreliable). The at-risk list is
     # authoritative/deterministic; the model only writes the narrative posture.
-    model = resilient(get_fast_chat_model())
+    # Thinking off: the narrative only explains a list computed in code (~1.4 s vs ~19 s).
+    model = resilient(get_chat_model().bind(chat_template_kwargs={"enable_thinking": False}))
     q = question.strip() or (
         "No specific question was asked. Summarize the compliance posture strictly "
         "from the linked evidence and the authoritative at-risk list."
@@ -106,14 +107,13 @@ async def _default_reason(question: str, evidence: dict[str, Any]) -> dict[str, 
         f"{json.dumps(evidence, indent=2, default=str)}{_JSON_SHAPE}"
     )
     at_risk = evidence.get("at_risk") or []
-    data: dict[str, Any] | None = None
-    for _ in range(2):
+    try:
         raw = await model.ainvoke(
             [SystemMessage(content=_SYSTEM), HumanMessage(content=human)]
         )
         data = _extract_json(_text_of(raw)) or _extract_json(_reasoning_of(raw))
-        if data:
-            break
+    except Exception:  # noqa: BLE001 - a model failure falls back to the at-risk list
+        data = None
     if not data:
         return {
             "summary": "Posture summary unavailable this run; see the at-risk list.",
