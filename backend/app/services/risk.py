@@ -42,9 +42,11 @@ async def assess_log(log_id: int, user_id: int) -> dict[str, Any]:
                 + " from maintenance_records mr join maintenance_logs ml on ml.id = mr.log_id"
                 " where mr.log_id <> $1) h where lower(trim(h.equipment)) = lower($2)",
                 log_id, equipment)
+            # Criticality is keyed on one identifier of the asset (primary first); the log may name another.
             crit = await conn.fetchval(
-                "select c.level from asset_criticality c join asset_identifiers i "
-                "on i.concept = c.concept and lower(i.value) = c.value where lower(i.value) = lower($1) limit 1",
+                "select c.level from asset_identifiers e join asset_identifiers i on i.unified_id = e.unified_id"
+                " join asset_criticality c on c.concept = i.concept and c.value = lower(i.value)"
+                " where lower(e.value) = lower($1) limit 1",
                 equipment)
         start = ref - timedelta(days=WINDOW_DAYS)
         recent = [h for h in history if start <= _day(h["date"], h["created"]) <= ref]

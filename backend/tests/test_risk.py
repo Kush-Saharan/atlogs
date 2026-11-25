@@ -106,3 +106,42 @@ def test_route_stores_assessment_with_inputs():
         asyncio.run(run("delete from maintenance_records where log_id = any($1) returning 1", logs))
         asyncio.run(run("delete from maintenance_logs where id = any($1) returning 1", logs))
         asyncio.run(run("delete from users where id = $1 returning 1", uid))
+
+
+@pytest.mark.skipif(not DSN, reason="DATABASE_URL not set")
+def test_criticality_set_on_primary_serial_reaches_logs_by_tag():
+    """The Assets page keys criticality on the primary identifier (often a serial); a log naming
+    the asset by its tag must still read that level (bug found by the demo seed: it read 'unknown')."""
+    os.environ.setdefault("AUTH_SECRET", "test-secret")
+    tag, ua = f"RK-{os.urandom(3).hex()}", f"ua-test-{os.urandom(4).hex()}"
+    async def run(sql, *args):
+        conn = await asyncpg.connect(DSN)
+        try:
+            return await conn.fetchval(sql, *args)
+        finally:
+            await conn.close()
+    uid = asyncio.run(run("insert into users (email, password_hash, role) values ($1, 'x', 'engineer') returning id",
+                          f"risk-{os.urandom(4).hex()}@test.local"))
+    asyncio.run(run("insert into unified_assets (unified_id) values ($1) returning 1", ua))
+    asyncio.run(run("insert into asset_identifiers (unified_id, concept, value, is_primary) values"
+                    " ($1, 'serial_number', $2, true), ($1, 'asset_tag', $3, false) returning 1",
+                    ua, f"sn-{ua}", tag.lower()))
+    asyncio.run(run("insert into asset_criticality (concept, value, level) values ('serial_number', $1, 'high')"
+                    " returning 1", f"sn-{ua}"))
+    lid = asyncio.run(run("insert into maintenance_logs (sha256, original_text, status) values"
+                          " ('t', $1, 'reviewed') returning id", f"{tag} bearing vibration"))
+    asyncio.run(run("insert into maintenance_records (log_id, extracted) values ($1, $2) returning id", lid,
+                    json.dumps({"fields": {"equipment": {"value": tag}, "component": {"value": "bearing"}}})))
+    hdr = {"Authorization": f"Bearer {auth.make_token(uid, 'engineer')}"}
+    try:
+        with TestClient(app) as c:
+            r = c.post(f"/api/records/{lid}/risk", headers=hdr).json()
+            assert r["features"]["criticality"] == "high"
+            assert r["input_refs"]["criticality_source"] == "asset_criticality"
+    finally:
+        asyncio.run(run("delete from risk_assessments where log_id = $1 returning 1", lid))
+        asyncio.run(run("delete from maintenance_records where log_id = $1 returning 1", lid))
+        asyncio.run(run("delete from maintenance_logs where id = $1 returning 1", lid))
+        asyncio.run(run("delete from asset_criticality where value = $1 returning 1", f"sn-{ua}"))
+        asyncio.run(run("delete from unified_assets where unified_id = $1 returning 1", ua))
+        asyncio.run(run("delete from users where id = $1 returning 1", uid))
