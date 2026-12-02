@@ -6,10 +6,10 @@ throttles opportunistically ("traffic from other users may cause throttling"),
 so ``resilient()`` wraps calls with bounded exponential-backoff retries to absorb
 transient 429s instead of failing the request.
 
-Two tiers (see config / Tech Stack decision log):
-  - ``get_chat_model()``      -> nemotron-3-ultra-550b-a55b (deep reasoning; MoE,
-                                 ~1.9s TTFT). Used for RCA/compliance/ask answers.
-  - ``get_fast_chat_model()`` -> nano-9b-v2 (cheap, high-frequency: intent routing).
+One chat tier (M-D11): ``get_chat_model()`` -> nemotron-3-ultra-550b-a55b (MoE
+reasoning model) for ask answers, RCA/compliance narratives and PDF extraction.
+The former fast model (nano-9b-v2) is end-of-life (410 Gone); chat routing, log
+extraction and operational extraction are rule-based and make no model call.
 
 All chat is streamed via SSE at the API layer, so perceived latency is
 time-to-first-token, not full completion.
@@ -30,9 +30,8 @@ def _build(model: str, temperature: float, max_tokens: int = 1024) -> ChatNVIDIA
     return ChatNVIDIA(
         model=model,
         temperature=temperature,
-        # Nemotron nano is a reasoning model — hidden reasoning consumes tokens
-        # before the visible answer, so give enough headroom that the final JSON
-        # answer isn't truncated.
+        # A reasoning model — hidden reasoning consumes tokens before the visible
+        # answer, so give enough headroom that the final answer isn't truncated.
         max_tokens=max_tokens,
         # Share the single NVIDIA token bucket with embeddings so chat + embed
         # together never exceed the free-tier request budget.
@@ -45,24 +44,6 @@ def get_chat_model() -> ChatNVIDIA:
     """Primary reasoning model (RCA, compliance, grounded answers)."""
     settings = get_settings()
     return _build(settings.chat_model, settings.chat_temperature)
-
-
-@lru_cache
-def get_fast_chat_model() -> ChatNVIDIA:
-    """Reasoning-capable small model for RCA/compliance JSON + intent routing.
-    nano-9b is a reasoning model; bound the token budget so a bounded amount of
-    hidden reasoning still leaves room for the JSON answer without runaway latency."""
-    settings = get_settings()
-    return _build(settings.chat_fast_model, 0.0, max_tokens=2048)
-
-
-@lru_cache
-def get_extract_model() -> ChatNVIDIA:
-    """Fast, NON-reasoning path for high-volume structured extraction. Callers
-    prepend a 'detailed thinking off' directive; a small token budget keeps
-    per-record latency low (reasoning traces are what make nano slow)."""
-    settings = get_settings()
-    return _build(settings.chat_fast_model, 0.0, max_tokens=640)
 
 
 def get_reranker(top_n: int = 8) -> NVIDIARerank:

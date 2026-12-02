@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from typing import Any
 
 from fastapi import HTTPException
@@ -19,40 +18,13 @@ MAX_BYTES = 1_000_000  # 1 MB
 ALLOWED_EXT = (".txt", ".log", ".csv")
 
 
-_LLM_FIELDS = ("equipment", "component", "symptom", "action", "outcome", "date")
-
-
-async def fill_with_llm(text: str, result: dict[str, Any], api_key: str) -> dict[str, Any]:
-    """M-D3: ask the LLM only for fields the rules left empty. Skipped without a key.
-    A value is kept only if it appears verbatim in the log (gives a real span)."""
-    empty = [f for f in _LLM_FIELDS if result["fields"].get(f) is None]
-    if not api_key or not empty:
-        return result
-    from langchain_core.messages import HumanMessage, SystemMessage
-    from app.services.llm import get_extract_model, resilient  # shares the NVIDIA rate limiter
-    from app.workflows.extract_ops import _extract_json, _text_of
-    try:
-        out = await resilient(get_extract_model()).ainvoke([
-            SystemMessage(content="detailed thinking off\nExtract maintenance facts. Copy "
-                          "values verbatim from the log. Use null if absent or negated."),
-            HumanMessage(content=f"Log:\n{text}\n\nReturn ONLY a JSON object with keys "
-                         f"{json.dumps(empty)}.")])
-        data = _extract_json(_text_of(out)) or {}
-    except Exception:  # noqa: BLE001 - the LLM is optional; rule results stand
-        return result
-    for f in empty:
-        v = data.get(f)
-        i = text.lower().find(v.strip().lower()) if isinstance(v, str) and v.strip() else -1
-        if i >= 0:
-            result["fields"][f] = {"value": v.strip(), "span": [i, i + len(v.strip())],
-                                   "confidence": 0.5, "needs_review": True, "source": "llm"}
-    return result
+_FIELDS = ("equipment", "component", "symptom", "action", "outcome", "date")
 
 
 async def extract(conn: Any, text: str) -> dict[str, Any]:
     rows = await conn.fetch("select term, canonical from terminology")
-    result = log_extract.extract(text, {r["term"]: r["canonical"] for r in rows})
-    return await fill_with_llm(text, result, os.environ.get("NVIDIA_API_KEY", ""))
+    # Rule-based only (M-D11): the optional LLM fill of empty fields was removed with the fast model.
+    return log_extract.extract(text, {r["term"]: r["canonical"] for r in rows})
 
 
 def decode(data: bytes) -> str:
@@ -156,7 +128,7 @@ def projection_raw(log_id: int, extracted: dict[str, Any], reviewed: dict[str, A
     as a serial number by schema discovery)."""
     reviewed = reviewed or {}
     v: dict[str, str] = {}
-    for k in _LLM_FIELDS:
+    for k in _FIELDS:
         f = reviewed[k] if k in reviewed else (extracted.get("fields") or {}).get(k)
         v[k] = str((f or {}).get("value") or "").strip()
     raw = {
@@ -179,7 +151,7 @@ async def review(log_id: int, fields: dict[str, str | None], user_id: int) -> di
     """Save reviewed values beside `extracted` (never over it); the log text is untouched.
     The FIRST review also enters the record into the pipeline (M-D6); later corrections
     only update `reviewed`, and the next rebuild reads them from there."""
-    bad = set(fields) - set(_LLM_FIELDS)
+    bad = set(fields) - set(_FIELDS)
     if bad:
         raise HTTPException(422, f"Unknown field(s): {', '.join(sorted(bad))}")
     clean = {}

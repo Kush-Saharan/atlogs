@@ -1,0 +1,59 @@
+{
+  "_note": "Dummy maintenance-log data for demo/reset_and_seed.py. Demo passwords are LOCAL-ONLY; never use them on a shared or hosted database.",
+  "users": [
+    {"email": "admin@demo.local", "password": "demo-admin-1", "role": "admin"},
+    {"email": "manager@demo.local", "password": "demo-manager-1", "role": "manager"},
+    {"email": "engineer@demo.local", "password": "demo-engineer-1", "role": "engineer"}
+  ],
+  "terminology": [
+    {"term": "lkg", "canonical": "leak"},
+    {"term": "brgs", "canonical": "bearing"}
+  ],
+  "logs": [
+    {"key": "p104-1",
+     "text": "2026-07-20 P-104 brg vib noted at drive end during rounds. Bearing lubricated and checked, running normally.",
+     "review": {"equipment": "P-104", "component": "bearing", "symptom": "vibration", "action": "lubricate", "outcome": "running normally", "date": "2026-07-20"}},
+    {"key": "p104-2",
+     "text": "2026-08-24 P-104 excessive vibration on the bearing again, vib 7.1 mm/s. Bearing replaced. Tested OK.",
+     "review": {"equipment": "P-104", "component": "bearing", "symptom": "excessive vibration", "action": "replace", "outcome": "tested ok", "date": "2026-08-24"}},
+    {"key": "p104-3",
+     "text": "2026-09-21 P-104 brg noise and vibration returned after 4 weeks. Bearing replaced again, problem still not resolved - recurring failure suspected.",
+     "review": {"equipment": "P-104", "component": "bearing", "symptom": "noise", "action": "replace", "outcome": "still not resolved, recurring", "date": "2026-09-21"},
+     "assess": true},
+    {"key": "p104-urgent",
+     "text": "URGENT 2026-10-14 P-104 severe vib and high temp on brg, pump tripped twice. Shutdown requested. No leak found at the mechanical seal.",
+     "review": {"equipment": "P-104", "component": "bearing", "symptom": "severe vibration", "action": "inspect", "outcome": "", "date": "2026-10-14"},
+     "assess": true},
+    {"key": "p101-seal-1",
+     "text": "2026-09-02 P-101 feed pump: minor leak at mechanical seal. Seal not replaced - gland tightened, leak stopped. Not urgent, monitor weekly.",
+     "review": {"equipment": "P-101", "component": "seal", "symptom": "minor leak", "action": "tighten", "outcome": "leak stopped", "date": "2026-09-02"},
+     "assess": true,
+     "decision": {"action": "approve", "comment": "Demo decision: gland tightened, monitor weekly."}},
+    {"key": "p101-seal-2",
+     "text": "2026-10-10 P-101 seal lkg again at the pump. Seal replacement needed, spare seal requested from stores.",
+     "review": {"equipment": "P-101", "component": "seal", "symptom": "leak", "action": "replace", "outcome": "awaiting spare seal", "date": "2026-10-10"},
+     "assess": true},
+    {"key": "p101-lube-csv",
+     "file": "demo_p101_lube.csv",
+     "text": "date,equipment,note\n2026-10-01,P-101,Routine lube of brg completed. No abnormal noise. No leak found. Not urgent.\n"},
+    {"key": "c301-txt",
+     "file": "maintenance_c301.txt",
+     "text": "2026-10-12 C-301 compressor: intermittent overheating on mtr, filter clogged. Filter cleaned. Temp back to normal after test.\n"},
+    {"key": "no-tag",
+     "text": "Night shift: loud noise from gearbox on conveyor line 2, belt slipping. Belt tightened, gbx to be inspected on 2026-10-15."},
+    {"key": "p104-2-dup",
+     "duplicate_of": "p104-2"}
+  ],
+  "criticality": {"P-104": "high", "P-101": "medium", "db-prod-02": "high"},
+  "technicians": [
+    {"name": "Asha Rao", "skills": ["mechanical", "general"], "days": [0, 1, 2, 3, 4], "hours": ["08:00", "16:00"]},
+    {"name": "Ben Okafor", "skills": ["electrical", "general"], "days": [1, 2, 3], "hours": ["08:00", "16:00"]},
+    {"name": "Chen Li", "skills": ["mechanical", "instrumentation"], "days": [2], "hours": ["12:00", "16:00"]}
+  ],
+  "parts": [
+    {"name": "bearing", "stock": 2},
+    {"name": "seal", "stock": 0},
+    {"name": "coupling", "stock": 3}
+  ],
+  "schedule_days": 14
+}

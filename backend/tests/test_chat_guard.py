@@ -1,9 +1,8 @@
 """Chatbot intent-guard tests.
 
-The deterministic parts of triage (prompt-injection detection + strong
-operational keyword routing) are verified without the LLM. Off-topic / unclear
-classification depends on the gatekeeper model and is covered by smoke tests, not
-here (LLM wording varies).
+Triage is rule-based only (M-D11): prompt-injection detection + strong
+operational keyword routing; anything else routes to a grounded answer
+(see test_model_tiers.py).
 """
 
 from __future__ import annotations

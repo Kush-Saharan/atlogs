@@ -95,7 +95,7 @@
 
 - Extraction runs on patterns, the terminology table and a negation check, with
   char spans, a confidence value and `needs_review` per field.
-- It must work with no NVIDIA key. The LLM only fills fields rules left empty.
+- It makes no model call (M-D11), so it works with no NVIDIA key.
 - Negation is respected: "not replaced" is not a replacement; "no leak found"
   is not a leak.
 - Equipment IDs reuse `knowledge/patterns.py`.
@@ -111,13 +111,13 @@
 
 | Tier | Model | When to use |
 |------|-------|-------------|
-| Reasoning | `nemotron-3-ultra-550b-a55b` | Streamed chat answers (hidden feature) |
-| Fast | `nvidia-nemotron-nano-9b-v2` | Routing, JSON classification, structured output |
-| Extract | Nano, "detailed thinking off" | High-volume extraction, optional field fill |
+| Reasoning | `nemotron-3-ultra-550b-a55b` | Streamed chat answers, RCA narrative (hidden features) |
+| Reasoning, thinking off | Same model, `chat_template_kwargs={"enable_thinking": false}` | PDF extraction (`doc_extract`, cached per sha256), compliance narrative |
 | Rerank | `llama-nemotron-rerank-1b-v2` | Cross-encoder rerank |
 | Embed | `nemotron-3-embed-1b` | 2048-d embeddings |
 
-Never use the reasoning tier for routing, classification or extraction.
+There is no fast tier (M-D11: nano-9b is end of life). Chat routing, log
+extraction and operational extraction are rule-based and call no model.
 
 ### 3.4 Grounding
 
@@ -128,7 +128,8 @@ Never use the reasoning tier for routing, classification or extraction.
 
 ### 3.5 Anomaly gating
 
-- Deterministic vocabulary first; LLM `is_anomaly` is only a tie-breaker.
+- Deterministic vocabulary decides (unclear counts as an anomaly); only document
+  records carry a model `is_anomaly`, from `doc_extract`.
 - "Completed successfully" / "no action required" never becomes a failure.
 
 ---

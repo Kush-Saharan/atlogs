@@ -31,7 +31,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.knowledge.identity import CanonicalConcept, weight_of
 from app.knowledge.patterns import ALL_PATTERNS
-from app.services.llm import get_extract_model, resilient
+from app.services.llm import get_chat_model, resilient
 
 from .documents import ParsedDocument
 
@@ -124,6 +124,12 @@ _JSON_SHAPE = (
     '"is_anomaly":true,"component":"","symptoms":["..."],"sensors":["..."],'
     '"rule_id":"","status":""}]}'
 )
+
+
+def _extract_model() -> Any:
+    # Ultra is a reasoning model (M-D11); thinking off returns the JSON in `content` with
+    # no reasoning tokens ("detailed thinking off" alone only halves them).
+    return resilient(get_chat_model().bind(chat_template_kwargs={"enable_thinking": False}))
 
 
 def _text_of(raw: Any) -> str:
@@ -236,7 +242,7 @@ async def extract_document_records(
 
     chunks = _prioritize(parsed.chunks, max_chunks)
     if chunks:
-        model = resilient(get_extract_model())
+        model = _extract_model()
         for chunk in chunks:
             mentions = await _ie_chunk(model, chunk.text)
             for mi, m in enumerate(mentions):
@@ -264,7 +270,7 @@ async def classify_doc_type(parsed: ParsedDocument) -> str:
     )
     prompt = f"Title: {parsed.title}\n\nText:\n{sample}"
     try:
-        model = resilient(get_extract_model())
+        model = _extract_model()
         out = await model.ainvoke(
             [
                 SystemMessage(content="detailed thinking off\n" + _DOCTYPE_SYSTEM),

@@ -146,7 +146,7 @@ Fusion is deterministic. `similar_cases` adds equipment / component / date filte
 
 `extract_ops.py` classifies records with a deterministic vocabulary first
 (fail / leak / alarm → anomaly; completed / nominal / within tolerance →
-benign); the LLM is only a tie-breaker. It has **no negation handling** today
+benign); unclear counts as an anomaly and no model is asked (M-D11). It has **no negation handling** today
 ("no leak found" is classified anomaly). Log extraction (`engine/log_extract.py`) is negation-aware on its own; the gate itself stays as-is (M-D3).
 
 ---

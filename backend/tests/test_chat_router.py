@@ -29,7 +29,7 @@ def test_keyword_routing():
     assert _keyword_intent("what is the root cause of the seizure") == "rca"
     assert _keyword_intent("which assets are at risk for compliance") == "compliance"
     assert _keyword_intent("show me the details for SN-100") == "asset_lookup"
-    # a general question has no keyword -> None (falls back to nano/ask at runtime)
+    # a general question has no keyword -> None (routes to ask at runtime)
     assert _keyword_intent("what do we know about the feed pump") is None
 
 

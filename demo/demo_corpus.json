@@ -14,6 +14,14 @@
           "location": "Line 3"
         },
         {
+          "record_id": "AR-P104",
+          "asset_name": "Cooling water pump P-104 — KSB Etanorm on Line 2",
+          "serial_number": "SN-KSB-2290",
+          "asset_tag": "P-104",
+          "manufacturer": "KSB",
+          "location": "Line 2"
+        },
+        {
           "record_id": "AR-DB02",
           "asset_name": "Database server db-prod-02 — Dell PowerEdge R760",
           "serial_number": "SN-DELL-9K2Q",
